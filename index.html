@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super Cube Bros</title>
+    
+    <!-- Tailwind CSS for UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Three.js for Rendering -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    
+    <!-- Anime.js for Animations -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/animejs/3.2.1/anime.min.js"></script>
+
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #87CEEB; /* Sky blue fallback */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+        }
+        #game-container { 
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            width: 100vw; 
+            height: 100vh; 
+            z-index: 1; 
+        }
+        .ui-layer { 
+            position: absolute; 
+            top: 0; 
+            left: 0; 
+            width: 100vw; 
+            height: 100vh; 
+            z-index: 10; 
+            pointer-events: none; 
+        }
+        .interactive { 
+            pointer-events: auto; 
+        }
+    </style>
+</head>
+<body>
+
+    <!-- UI Overlay Layer -->
+    <div id="ui-layer" class="ui-layer flex flex-col justify-between">
+        
+        <!-- Heads Up Display (HUD) -->
+        <div id="hud" class="hidden flex justify-between p-6 text-white text-2xl font-bold drop-shadow-lg interactive">
+            <div class="flex gap-8">
+                <div class="bg-black/30 px-4 py-2 rounded-lg">Player: <span id="hud-name" class="text-blue-300"></span></div>
+                <div class="bg-black/30 px-4 py-2 rounded-lg">Score: <span id="hud-score" class="text-yellow-400">0</span></div>
+            </div>
+            <div class="bg-black/30 px-4 py-2 rounded-lg">High Score: <span id="hud-highscore" class="text-green-400">0</span></div>
+        </div>
+        
+        <!-- Start Screen -->
+        <div id="start-screen" class="interactive absolute inset-0 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+            <div class="bg-white p-8 rounded-2xl shadow-2xl text-center max-w-sm w-full transform transition-all">
+                <h1 class="text-5xl font-black text-blue-600 mb-2 tracking-tighter drop-shadow-sm">CUBE BROS</h1>
+                <p class="text-gray-500 font-semibold mb-6">Use WASD or Arrows to Move/Jump</p>
+                <input type="text" id="player-name" placeholder="Enter Player Name" class="w-full px-4 py-3 mb-6 border-2 border-gray-200 rounded-xl focus:outline-none focus:border-blue-500 font-bold text-gray-700 text-center text-xl transition-colors" autocomplete="off" maxlength="12" />
+                <button id="start-btn" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-4 rounded-xl shadow-[0_4px_0_rgb(37,99,235)] active:shadow-[0_0px_0_rgb(37,99,235)] active:translate-y-1 transition-all text-xl tracking-wider">PLAY</button>
+            </div>
+        </div>
+        
+        <!-- Game Over / Win Screen -->
+        <div id="game-over-screen" class="interactive hidden absolute inset-0 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+            <div class="bg-white p-8 rounded-2xl shadow-2xl text-center max-w-sm w-full">
+                <h1 id="game-over-title" class="text-5xl font-black text-red-600 mb-2 tracking-tighter">GAME OVER</h1>
+                <div class="bg-gray-100 rounded-lg py-4 mb-6 mt-4">
+                    <p class="text-gray-500 font-bold text-sm uppercase tracking-widest">Final Score</p>
+                    <p id="final-score" class="text-4xl font-black text-gray-800">0</p>
+                </div>
+                <button id="restart-btn" class="w-full bg-red-500 hover:bg-red-600 text-white font-bold py-4 px-4 rounded-xl shadow-[0_4px_0_rgb(220,38,38)] active:shadow-[0_0px_0_rgb(220,38,38)] active:translate-y-1 transition-all text-xl tracking-wider">TRY AGAIN</button>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- WebGL Rendering Canvas Container -->
+    <div id="game-container"></div>
+
+    <script>
+        // --- GAME STATE & GLOBALS ---
+        let scene, camera, renderer;
+        let gameState = 'START'; // START, PLAYING, GAMEOVER
+        let score = 0;
+        let highScore = 0;
+        let playerName = "Guest";
+
+        // Entity Arrays
+        let platforms = [];
+        let coins = [];
+        let enemies = [];
+        let goalObj = { x: 0, y: 0, w: 2, h: 10, mesh: null };
+
+        // Physics Constants
+        const GRAVITY = 0.015;
+
+        // Player State
+        const player = {
+            mesh: null,
+            x: 0, y: 5, w: 1, h: 1,
+            vx: 0, vy: 0,
+            accel: 0.015,
+            friction: 0.82,
+            maxSpeed: 0.22,
+            jumpForce: 0.38,
+            isGrounded: false
+        };
+
+        // Input Tracking
+        const keys = { left: false, right: false, up: false };
+
+        // Materials and Geometries (Reused for performance)
+        const materials = {
+            player: new THREE.MeshLambertMaterial({ color: 0x3b82f6 }),  // Blue
+            platform: new THREE.MeshLambertMaterial({ color: 0x22c55e }),// Green
+            coin: new THREE.MeshLambertMaterial({ color: 0xeab308 }),    // Gold
+            enemy: new THREE.MeshLambertMaterial({ color: 0xef4444 }),   // Red
+            goal: new THREE.MeshLambertMaterial({ color: 0xa855f7 })     // Purple
+        };
+
+        const geometries = {
+            box: new THREE.BoxGeometry(1, 1, 1),
+            coin: new THREE.TorusGeometry(0.35, 0.12, 8, 16),
+            sphere: new THREE.SphereGeometry(0.5, 16, 16)
+        };
+
+        // Level Design Map
+        const levelData = [
+            // Safe spawn zone
+            { type: 'platform', x: 0, y: -2, w: 15, h: 2 },
+            { type: 'platform', x: 12, y: 0, w: 4, h: 1 },
+            
+            // First jump challenge
+            { type: 'platform', x: 20, y: -2, w: 8, h: 2 },
+            { type: 'enemy', x: 20, y: -0.5, minX: 17, maxX: 23, speed: 0.04 },
+            { type: 'coin', x: 20, y: 2 },
+            
+            // Stepping stones
+            { type: 'platform', x: 28, y: 0, w: 3, h: 1 },
+            { type: 'coin', x: 28, y: 2 },
+            { type: 'platform', x: 34, y: 1, w: 3, h: 1 },
+            { type: 'coin', x: 34, y: 3 },
+            
+            // Enemy gauntlet
+            { type: 'platform', x: 45, y: -2, w: 15, h: 2 },
+            { type: 'enemy', x: 42, y: -0.5, minX: 39, maxX: 45, speed: 0.05 },
+            { type: 'enemy', x: 48, y: -0.5, minX: 45, maxX: 51, speed: 0.06 },
+            { type: 'coin', x: 42, y: 1.5 },
+            { type: 'coin', x: 45, y: 1.5 },
+            { type: 'coin', x: 48, y: 1.5 },
+
+            // High wall
+            { type: 'platform', x: 55, y: 2, w: 4, h: 1 },
+            { type: 'platform', x: 62, y: 4, w: 4, h: 1 },
+            { type: 'coin', x: 62, y: 6 },
+            
+            // Long stretch
+            { type: 'platform', x: 75, y: -2, w: 20, h: 2 },
+            { type: 'enemy', x: 72, y: -0.5, minX: 68, maxX: 75, speed: 0.08 },
+            { type: 'enemy', x: 78, y: -0.5, minX: 75, maxX: 82, speed: 0.08 },
+            { type: 'coin', x: 70, y: 0 },
+            { type: 'coin', x: 75, y: 0 },
+            { type: 'coin', x: 80, y: 0 },
+
+            // Goal
+            { type: 'platform', x: 92, y: -2, w: 10, h: 2 },
+            { type: 'goal', x: 92, y: -1 }
+        ];
+
+
+        // --- INITIALIZATION ---
+        window.onload = () => {
+            initThreeJS();
+            initUI();
+            gameLoop();
+        };
+
+        function initThreeJS() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB); // Sky blue
+            
+            // Camera setup to mimic 2.5D view
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 5, 12);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('game-container').appendChild(renderer.domElement);
+            
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+            
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.5);
+            dirLight.position.set(5, 15, 10);
+            scene.add(dirLight);
+            
+            createDecorativeClouds();
+            
+            // Create player mesh immediately so camera can track it
+            player.mesh = new THREE.Mesh(geometries.box, materials.player);
+            scene.add(player.mesh);
+            
+            // Handle Window Resizing
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+            
+            setupInputs();
+        }
+
+        // Generate static background clouds
+        function createDecorativeClouds() {
+            const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
+            
+            for(let i = 0; i < 25; i++) {
+                let group = new THREE.Group();
+                
+                let p1 = new THREE.Mesh(geometries.sphere, cloudMat);
+                p1.scale.set(2, 1.5, 1);
+                group.add(p1);
+                
+                let p2 = new THREE.Mesh(geometries.sphere, cloudMat);
+                p2.scale.set(1.5, 1, 1);
+                p2.position.set(1.5, -0.2, 0);
+                group.add(p2);
+                
+                let p3 = new THREE.Mesh(geometries.sphere, cloudMat);
+                p3.scale.set(1.5, 1, 1);
+                p3.position.set(-1.5, -0.2, 0);
+                group.add(p3);
+                
+                group.position.set(
+                    Math.random() * 120 - 10, 
+                    Math.random() * 6 + 4, 
+                    -10 - Math.random() * 5
+                );
+                scene.add(group);
+            }
+        }
+
+
+        // --- UI & EVENT LISTENERS ---
+        function initUI() {
+            // Load Highscore safely
+            try {
+                highScore = localStorage.getItem('cubeBrosHighScore') || 0;
+            } catch(e) {
+                console.warn("Local storage unavailable.");
+            }
+            document.getElementById('hud-highscore').innerText = highScore;
+
+            // Start Button
+            document.getElementById('start-btn').addEventListener('click', () => {
+                let input = document.getElementById('player-name').value.trim();
+                if (input) playerName = input;
+                document.getElementById('hud-name').innerText = playerName;
+                
+                // Hide menu, show HUD with Anime.js fade
+                anime({
+                    targets: '#start-screen',
+                    opacity: 0,
+                    duration: 300,
+                    easing: 'linear',
+                    complete: () => {
+                        document.getElementById('start-screen').classList.add('hidden');
+                        document.getElementById('hud').classList.remove('hidden');
+                        resetGame();
+                    }
+                });
+            });
+
+            // Restart Button
+            document.getElementById('restart-btn').addEventListener('click', () => {
+                anime({
+                    targets: '#game-over-screen',
+                    opacity: 0,
+                    duration: 300,
+                    easing: 'linear',
+                    complete: () => {
+                        document.getElementById('game-over-screen').classList.add('hidden');
+                        resetGame();
+                    }
+                });
+            });
+        }
+
+        function setupInputs() {
+            window.addEventListener('keydown', (e) => {
+                if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = true;
+                if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = true;
+                if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') {
+                    // Trigger jump immediately if grounded
+                    if (!keys.up && player.isGrounded && gameState === 'PLAYING') {
+                        player.vy = player.jumpForce;
+                        player.isGrounded = false;
+                        
+                        // Squish animation for juiciness
+                        anime.remove(player.mesh.scale);
+                        player.mesh.scale.set(0.6, 1.4, 1);
+                        anime({
+                            targets: player.mesh.scale,
+                            x: 1, y: 1, z: 1,
+                            duration: 400,
+                            easing: 'easeOutElastic(1, .5)'
+                        });
+                    }
+                    keys.up = true;
+                }
+            });
+
+            window.addEventListener('keyup', (e) => {
+                if (e.code === 'ArrowLeft' || e.code === 'KeyA') keys.left = false;
+                if (e.code === 'ArrowRight' || e.code === 'KeyD') keys.right = false;
+                if (e.code === 'ArrowUp' || e.code === 'KeyW' || e.code === 'Space') keys.up = false;
+            });
+        }
+
+        function updateHUD() {
+            document.getElementById('hud-score').innerText = score;
+        }
+
+        function updateHighScore() {
+            if (score > highScore) {
+                highScore = score;
+                document.getElementById('hud-highscore').innerText = highScore;
+                try {
+                    localStorage.setItem('cubeBrosHighScore', highScore);
+                } catch(e) {}
+            }
+        }
+
+
+        // --- LEVEL GENERATION ---
+        function resetGame() {
+            // Clean up existing dynamic entities
+            platforms.forEach(p => scene.remove(p.mesh));
+            coins.forEach(c => scene.remove(c.mesh));
+            enemies.forEach(e => scene.remove(e.mesh));
+            if (goalObj.mesh) scene.remove(goalObj.mesh);
+            
+            platforms = [];
+            coins = [];
+            enemies = [];
+            
+            score = 0;
+            updateHUD();
+            
+            buildLevel();
+            
+            // Reset Player
+            player.x = 0;
+            player.y = 5;
+            player.vx = 0;
+            player.vy = 0;
+            player.isGrounded = false;
+            player.mesh.position.set(0, 5, 0);
+            player.mesh.rotation.set(0, 0, 0);
+            player.mesh.scale.set(1, 1, 1);
+            
+            gameState = 'PLAYING';
+        }
+
+        function buildLevel() {
+            levelData.forEach(item => {
+                if (item.type === 'platform') {
+                    let mesh = new THREE.Mesh(geometries.box, materials.platform);
+                    mesh.scale.set(item.w, item.h, 2); // Depth of 2 for better 3D look
+                    mesh.position.set(item.x, item.y, 0);
+                    scene.add(mesh);
+                    platforms.push({ x: item.x, y: item.y, w: item.w, h: item.h, mesh: mesh });
+                } 
+                else if (item.type === 'coin') {
+                    let mesh = new THREE.Mesh(geometries.coin, materials.coin);
+                    mesh.position.set(item.x, item.y, 0);
+                    scene.add(mesh);
+                    coins.push({ x: item.x, y: item.y, w: 0.8, h: 0.8, mesh: mesh, collected: false });
+                } 
+                else if (item.type === 'enemy') {
+                    let mesh = new THREE.Mesh(geometries.sphere, materials.enemy);
+                    mesh.position.set(item.x, item.y, 0);
+                    scene.add(mesh);
+                    enemies.push({ x: item.x, y: item.y, w: 1, h: 1, vx: item.speed, minX: item.minX, maxX: item.maxX, mesh: mesh });
+                } 
+                else if (item.type === 'goal') {
+                    goalObj.x = item.x;
+                    goalObj.y = item.y + 4; // Shift center up due to pole height
+                    goalObj.w = 2;
+                    goalObj.h = 10;
+                    
+                    let group = new THREE.Group();
+                    
+                    // Base Block
+                    let baseGeom = new THREE.BoxGeometry(2, 1, 2);
+                    let baseMesh = new THREE.Mesh(baseGeom, materials.platform);
+                    baseMesh.position.set(item.x, item.y - 0.5, 0);
+                    group.add(baseMesh);
+                    
+                    // Flag Pole
+                    let poleGeom = new THREE.CylinderGeometry(0.15, 0.15, 9, 8);
+                    let poleMesh = new THREE.Mesh(poleGeom, materials.goal);
+                    poleMesh.position.set(item.x, item.y + 4, 0);
+                    group.add(poleMesh);
+                    
+                    scene.add(group);
+                    goalObj.mesh = group;
+                }
+            });
+        }
+
+
+        // --- CORE GAME LOOP & PHYSICS ---
+        function gameLoop() {
+            requestAnimationFrame(gameLoop);
+            
+            if (gameState === 'PLAYING') {
+                updatePhysics();
+            }
+            
+            // Cosmetic Updates (Always running)
+            coins.forEach(c => {
+                if(!c.collected) c.mesh.rotation.y += 0.04;
+            });
+
+            // Smooth Camera Follow
+            if (player.mesh) {
+                camera.position.x += (player.x - camera.position.x) * 0.1;
+                camera.position.y += ((player.y + 2) - camera.position.y) * 0.05;
+                camera.lookAt(camera.position.x, camera.position.y - 2, 0);
+            }
+            
+            renderer.render(scene, camera);
+        }
+
+        // Center-based AABB collision mapping
+        function isColliding(a, b) {
+            return Math.abs(a.x - b.x) < (a.w/2 + b.w/2) && Math.abs(a.y - b.y) < (a.h/2 + b.h/2);
+        }
+
+        function updatePhysics() {
+            // 1. Apply Horizontal Forces
+            if (keys.left) player.vx -= player.accel;
+            else if (keys.right) player.vx += player.accel;
+            else player.vx *= player.friction; // Friction when no keys pressed
+            
+            // Clamp Max Speed
+            if (player.vx > player.maxSpeed) player.vx = player.maxSpeed;
+            if (player.vx < -player.maxSpeed) player.vx = -player.maxSpeed;
+            
+            // 2. Move X and Resolve Collisions
+            player.x += player.vx;
+            for (let p of platforms) {
+                if (isColliding(player, p)) {
+                    if (player.vx > 0) { // Hit right wall
+                        player.x = p.x - p.w/2 - player.w/2;
+                    } else if (player.vx < 0) { // Hit left wall
+                        player.x = p.x + p.w/2 + player.w/2;
+                    }
+                    player.vx = 0;
+                }
+            }
+            
+            // 3. Apply Vertical Forces (Gravity)
+            player.vy -= GRAVITY;
+            player.y += player.vy;
+            player.isGrounded = false;
+            
+            // 4. Move Y and Resolve Collisions
+            for (let p of platforms) {
+                if (isColliding(player, p)) {
+                    if (player.vy < 0) { // Landed on ground
+                        player.y = p.y + p.h/2 + player.h/2;
+                        player.isGrounded = true;
+                    } else if (player.vy > 0) { // Hit ceiling
+                        player.y = p.y - p.h/2 - player.h/2;
+                    }
+                    player.vy = 0;
+                }
+            }
+            
+            // 5. Update Player Mesh visually
+            player.mesh.position.set(player.x, player.y, 0);
+            player.mesh.rotation.z = -player.vx * 1.5; // Slight tilt when running
+            
+            // Fall into pit = death
+            if (player.y < -10) triggerGameOver("GAME OVER", false);
+            
+            // 6. Update Enemies & Check Interactions
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                let e = enemies[i];
+                e.x += e.vx;
+                
+                // Patrol bounce
+                if (e.x < e.minX || e.x > e.maxX) e.vx *= -1;
+                e.mesh.position.x = e.x;
+                e.mesh.rotation.z -= e.vx * 2; // Rolling effect
+                
+                if (isColliding(player, e)) {
+                    // Check if player stomped on enemy (falling + above center)
+                    if (player.vy < -0.05 && player.y > e.y + e.h/2) {
+                        // Kill enemy
+                        player.vy = player.jumpForce * 0.8; // Bounce off
+                        score += 20;
+                        updateHUD();
+                        
+                        let targetMesh = e.mesh;
+                        enemies.splice(i, 1);
+                        
+                        // Squash and fade animation
+                        anime({
+                            targets: targetMesh.scale,
+                            x: 1.5, y: 0.1, z: 1.5,
+                            duration: 200,
+                            easing: 'easeOutQuad',
+                            complete: () => scene.remove(targetMesh)
+                        });
+                    } else {
+                        // Player takes fatal damage
+                        triggerGameOver("GAME OVER", false);
+                    }
+                }
+            }
+            
+            // 7. Coin Collection
+            for (let c of coins) {
+                if (!c.collected && isColliding(player, c)) {
+                    c.collected = true;
+                    score += 10;
+                    updateHUD();
+                    
+                    // Fly up and disappear
+                    anime({
+                        targets: c.mesh.position,
+                        y: c.y + 2,
+                        duration: 500,
+                        easing: 'easeOutExpo'
+                    });
+                    anime({
+                        targets: c.mesh.scale,
+                        x: 0, y: 0, z: 0,
+                        duration: 500,
+                        easing: 'easeOutExpo',
+                        complete: () => scene.remove(c.mesh)
+                    });
+                }
+            }
+            
+            // 8. Win Condition Check
+            if (goalObj.mesh && isColliding(player, goalObj)) {
+                triggerGameOver("LEVEL CLEARED!", true);
+            }
+        }
+
+
+        // --- END STATE LOGIC ---
+        function triggerGameOver(titleText, isWin) {
+            gameState = 'GAMEOVER';
+            updateHighScore();
+            
+            // Update UI elements based on win/loss
+            let titleEl = document.getElementById('game-over-title');
+            titleEl.innerText = titleText;
+            titleEl.className = `text-5xl font-black mb-2 tracking-tighter ${isWin ? 'text-green-500' : 'text-red-600'}`;
+            
+            let btnEl = document.getElementById('restart-btn');
+            btnEl.className = `w-full text-white font-bold py-4 px-4 rounded-xl active:translate-y-1 transition-all text-xl tracking-wider ${isWin ? 'bg-green-500 hover:bg-green-600 shadow-[0_4px_0_rgb(34,197,94)] active:shadow-[0_0px_0_rgb(34,197,94)]' : 'bg-red-500 hover:bg-red-600 shadow-[0_4px_0_rgb(220,38,38)] active:shadow-[0_0px_0_rgb(220,38,38)]'}`;
+            btnEl.innerText = isWin ? "PLAY AGAIN" : "TRY AGAIN";
+            
+            document.getElementById('final-score').innerText = score;
+
+            // Death animation if not winning
+            if (!isWin) {
+                anime.remove(player.mesh.position);
+                anime({
+                    targets: player.mesh.position,
+                    y: player.y - 15,
+                    duration: 1000,
+                    easing: 'easeInQuad'
+                });
+                anime({
+                    targets: player.mesh.rotation,
+                    z: Math.PI * 4,
+                    duration: 1000,
+                    easing: 'linear'
+                });
+            } else {
+                // Win spin
+                anime({
+                    targets: player.mesh.rotation,
+                    y: Math.PI * 8,
+                    duration: 1500,
+                    easing: 'easeOutCubic'
+                });
+            }
+
+            // Show UI
+            let goScreen = document.getElementById('game-over-screen');
+            goScreen.classList.remove('hidden');
+            anime({
+                targets: goScreen,
+                opacity: [0, 1],
+                delay: 400,
+                duration: 500,
+                easing: 'linear'
+            });
+        }
+    </script>
+</body>
+</html>
